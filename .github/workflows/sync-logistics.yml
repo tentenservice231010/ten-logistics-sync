@@ -1,0 +1,71 @@
+name: 每月自動同步全台物流站點
+
+on:
+  schedule:
+    # UTC 每月 1 號 01:00 = 台灣時間（UTC+8）每月 1 號早上 09:00
+    # 避開官網半夜維護時段，抓取成功率最高
+    - cron: '0 1 1 * *'
+
+  # 支援隨時在 GitHub 網頁手動點「Run workflow」立即測試或補跑
+  workflow_dispatch:
+    inputs:
+      carriers:
+        description: '僅抓指定通路（留空代表全部 4 家，例：新竹貨運,嘉里大榮）'
+        required: false
+        default: ''
+        type: string
+      csv_only:
+        description: '僅測試產出 CSV（勾選時不寫入試算表）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  sync-stations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 簽出專案程式碼
+        uses: actions/checkout@v4
+
+      - name: 設定 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 安裝 Python 套件與 Chromium 瀏覽器
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: 執行全台 4 大物流站點爬蟲並同步至《彙整表》
+        env:
+          GAS_WEBAPP_URL: ${{ secrets.GAS_WEBAPP_URL }}
+          STOREFRONT_API_KEY: ${{ secrets.STOREFRONT_API_KEY }}
+          INPUT_CARRIERS: ${{ github.event.inputs.carriers || '' }}
+          INPUT_CSV_ONLY: ${{ github.event.inputs.csv_only || 'false' }}
+        run: |
+          ARGS=""
+          if [ -n "$INPUT_CARRIERS" ]; then
+            ARGS="$ARGS --carriers $INPUT_CARRIERS"
+          fi
+          if [ "$INPUT_CSV_ONLY" = "true" ]; then
+            ARGS="$ARGS --csv-only"
+          fi
+          python sync_logistics_stations.py $ARGS
+
+      - name: 備份最新 CSV 並防 60 天休眠
+        if: success()
+        run: |
+          TZ='Asia/Taipei' date '+Last sync: %Y-%m-%d %H:%M:%S (Taipei)' > last_sync.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add 物流站點.csv last_sync.txt
+          git diff --staged --quiet || git commit -m "chore: 自動更新全台物流站點 ($(TZ='Asia/Taipei' date '+%Y-%m-%d'))"
+          git push
